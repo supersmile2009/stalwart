@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use std::{cell::RefCell, sync::LazyLock};
+use std::{
+    cell::RefCell,
+    sync::{LazyLock, OnceLock},
+};
 use zstd::{
     bulk::{Compressor, Decompressor},
     dict::{DecoderDictionary, EncoderDictionary},
@@ -27,15 +30,6 @@ const DICTIONARIES: [&[u8]; 6] = [
     include_bytes!("../../../../resources/zstd/contact-v1.dict"),
     include_bytes!("../../../../resources/zstd/sieve-v1.dict"),
     include_bytes!("../../../../resources/zstd/term-v1.dict"),
-];
-
-const ALL_DICTIONARIES: [Dictionary; DICTIONARIES.len()] = [
-    Dictionary::Common,
-    Dictionary::Email,
-    Dictionary::Calendar,
-    Dictionary::Contact,
-    Dictionary::Sieve,
-    Dictionary::Term,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,32 +87,45 @@ pub const fn compress_watermark(dictionary: Option<Dictionary>) -> usize {
     }
 }
 
-static ENCODER_DICTIONARIES: LazyLock<Vec<EncoderDictionary<'static>>> = LazyLock::new(|| {
-    DICTIONARIES
-        .iter()
-        .zip(ALL_DICTIONARIES)
-        .map(|(dict, dictionary)| EncoderDictionary::copy(dict, dictionary.level()))
-        .collect()
+// Each dictionary is prepared on first use: most servers never touch the calendar,
+// contact or Sieve ones, and a prepared encoder dictionary takes several hundred KB.
+static ENCODER_DICTIONARIES: [OnceLock<EncoderDictionary<'static>>; DICTIONARIES.len()] =
+    [const { OnceLock::new() }; DICTIONARIES.len()];
+
+// One decoder slot per distinct dictionary identifier, with the index of the
+// dictionary that carries it. The prepared decoder dictionaries are built on first use.
+static DECODER_SLOTS: LazyLock<Vec<(u32, usize)>> = LazyLock::new(|| {
+    let mut slots: Vec<(u32, usize)> = Vec::with_capacity(DICTIONARIES.len());
+    for (index, dict) in DICTIONARIES.iter().enumerate() {
+        let id = get_dict_id_from_dict(dict)
+            .expect("shipped compression dictionary carries no identifier")
+            .get();
+        if !slots.iter().any(|(known, _)| *known == id) {
+            slots.push((id, index));
+        }
+    }
+    slots
 });
 
-static DECODER_DICTIONARIES: LazyLock<Vec<(u32, DecoderDictionary<'static>)>> =
-    LazyLock::new(|| {
-        let mut dictionaries: Vec<(u32, DecoderDictionary<'static>)> =
-            Vec::with_capacity(DICTIONARIES.len());
-        for dict in DICTIONARIES {
-            let id = get_dict_id_from_dict(dict)
-                .expect("shipped compression dictionary carries no identifier")
-                .get();
-            if !dictionaries.iter().any(|(known, _)| *known == id) {
-                dictionaries.push((id, DecoderDictionary::copy(dict)));
-            }
-        }
-        dictionaries
-    });
+static DECODER_DICTIONARIES: [OnceLock<DecoderDictionary<'static>>; DICTIONARIES.len()] =
+    [const { OnceLock::new() }; DICTIONARIES.len()];
+
+fn encoder_dictionary(dictionary: Dictionary) -> &'static EncoderDictionary<'static> {
+    ENCODER_DICTIONARIES[dictionary.index()].get_or_init(|| {
+        EncoderDictionary::copy(DICTIONARIES[dictionary.index()], dictionary.level())
+    })
+}
+
+fn decoder_dictionary(index: usize) -> Option<&'static DecoderDictionary<'static>> {
+    let (_, dict_index) = DECODER_SLOTS.get(index)?;
+    Some(
+        DECODER_DICTIONARIES[index]
+            .get_or_init(|| DecoderDictionary::copy(DICTIONARIES[*dict_index])),
+    )
+}
 
 pub fn init() {
-    LazyLock::force(&ENCODER_DICTIONARIES);
-    LazyLock::force(&DECODER_DICTIONARIES);
+    LazyLock::force(&DECODER_SLOTS);
 }
 
 const CODEC_SLOTS: usize = DICTIONARIES.len() + 1;
@@ -133,7 +140,7 @@ thread_local! {
 fn new_compressor(dictionary: Option<Dictionary>) -> std::io::Result<Compressor<'static>> {
     let mut compressor = match dictionary {
         Some(dictionary) => {
-            Compressor::with_prepared_dictionary(&ENCODER_DICTIONARIES[dictionary.index()])?
+            Compressor::with_prepared_dictionary(encoder_dictionary(dictionary))?
         }
         None => Compressor::new(COMPRESSION_LEVEL)?,
     };
@@ -165,8 +172,8 @@ pub fn compress(
 fn new_decompressor(slot: usize) -> std::io::Result<Decompressor<'static>> {
     match slot.checked_sub(1) {
         None => Decompressor::new(),
-        Some(index) => match DECODER_DICTIONARIES.get(index) {
-            Some((_, dictionary)) => Decompressor::with_prepared_dictionary(dictionary),
+        Some(index) => match decoder_dictionary(index) {
+            Some(dictionary) => Decompressor::with_prepared_dictionary(dictionary),
             None => Err(std::io::Error::other(format!(
                 "unknown decompression slot {slot}"
             ))),
@@ -189,7 +196,7 @@ fn with_decompressor<T>(
 
 fn decoder_slot(frame: &[u8]) -> std::io::Result<usize> {
     match get_dict_id_from_frame(frame).map(|id| id.get()) {
-        Some(id) => DECODER_DICTIONARIES
+        Some(id) => DECODER_SLOTS
             .iter()
             .position(|(known, _)| *known == id)
             .map(|slot| slot + 1)
