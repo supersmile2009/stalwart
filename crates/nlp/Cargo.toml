@@ -9,7 +9,8 @@ serde = { version = "1.0", features = ["derive"]}
 ahash = { version = "0.8.14", features = ["serde"] }
 whatlang = "0.18" # Language detection
 rust-stemmers = "1.2" # Stemmers
-jieba-rs = "0.11" # Chinese stemmer
+jieba-rs = { version = "0.11", default-features = false } # Chinese stemmer, dictionary in resources/jieba
+zstd = { version = "0.14", default-features = false }
 psl = "2"
 memchr = "2.8"
 hashify = "0.3"
