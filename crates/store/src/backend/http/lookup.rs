@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{HttpStore, HttpStoreConfig};
+use super::{HttpEntries, HttpEntriesBuilder, HttpStore, HttpStoreConfig};
 use crate::{Value, backend::http::HttpStoreFormat, write::now};
-use ahash::AHashMap;
 use compact_str::ToCompactString;
 use rand::seq::IndexedRandom;
 use std::{
@@ -34,7 +33,7 @@ pub(crate) trait HttpStoreGet {
 impl HttpStoreGet for Arc<HttpStore> {
     fn get(&self, key: &str) -> Option<Value<'static>> {
         self.refresh();
-        self.entries.load().get(lookup_key(key).as_ref()).cloned()
+        self.entries.load().get(lookup_key(key).as_ref())
     }
 
     fn contains(&self, key: &str) -> bool {
@@ -86,7 +85,7 @@ impl HttpStoreGet for Arc<HttpStore> {
 }
 
 impl HttpStore {
-    async fn try_refresh(&self) -> trc::Result<AHashMap<String, Value<'static>>> {
+    async fn try_refresh(&self) -> trc::Result<HttpEntries> {
         let time = Instant::now();
         let mut request = self
             .client
@@ -168,8 +167,8 @@ impl HttpStoreConfig {
     fn parse_entries(
         &self,
         mut reader: impl BufRead,
-    ) -> io::Result<AHashMap<String, Value<'static>>> {
-        let mut entries = AHashMap::new();
+    ) -> io::Result<HttpEntries> {
+        let mut entries = HttpEntriesBuilder::default();
         let mut buf = Vec::new();
         let mut entry_key = String::new();
         let mut entry_value = String::new();
@@ -185,7 +184,7 @@ impl HttpStoreConfig {
                 HttpStoreFormat::List => {
                     let line = line.trim();
                     if !line.is_empty() && line.len() <= self.max_entry_size {
-                        entries.insert(lookup_key(line).into_owned(), Value::Integer(1));
+                        entries.insert(&lookup_key(line), Value::Integer(1));
                     }
                 }
                 HttpStoreFormat::Csv {
@@ -240,7 +239,7 @@ impl HttpStoreConfig {
                         } else {
                             Value::Integer(1)
                         };
-                        entries.insert(lookup_key(&entry_key).into_owned(), entry_value);
+                        entries.insert(&lookup_key(&entry_key), entry_value);
                     }
                 }
                 _ => (),
@@ -251,7 +250,7 @@ impl HttpStoreConfig {
             }
         }
 
-        Ok(entries)
+        entries.build()
     }
 }
 
