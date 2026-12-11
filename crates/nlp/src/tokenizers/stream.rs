@@ -11,7 +11,7 @@ use crate::{
         stemmer::STEMMER_MAP,
         stopwords::{STOP_WORDS, StopwordFnc},
     },
-    tokenizers::{chinese::JIEBA, japanese},
+    tokenizers::{chinese::jieba, japanese},
 };
 use std::borrow::Cow;
 
@@ -57,7 +57,7 @@ impl WordStemTokenizer {
                 cb(stemmer.stem(word));
             }
             Stemmer::Mandarin => {
-                for token in JIEBA.cut(word, false) {
+                for token in jieba().cut(word, false) {
                     cb(Cow::from(token.word));
                 }
             }

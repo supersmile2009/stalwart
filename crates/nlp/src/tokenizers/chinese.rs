@@ -4,13 +4,72 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use std::{borrow::Cow, sync::LazyLock, vec::IntoIter};
+use std::{
+    borrow::Cow,
+    io::BufReader,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+    vec::IntoIter,
+};
 
 use jieba_rs::Jieba;
 
 use super::{InnerToken, Token};
 
-pub(crate) static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
+/// The loaded dictionary takes around 30 MB, so it is dropped after this long without use.
+const JIEBA_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+static JIEBA_DICT: &[u8] = include_bytes!("../../resources/jieba/dict.txt.zst");
+
+static JIEBA: Mutex<JiebaCache> = Mutex::new(JiebaCache {
+    jieba: None,
+    last_used: None,
+});
+
+struct JiebaCache {
+    jieba: Option<Arc<Jieba>>,
+    last_used: Option<Instant>,
+}
+
+/// Returns the shared segmenter, loading the dictionary on first use. A background
+/// thread drops it again once it has gone unused for `JIEBA_IDLE_TIMEOUT`.
+pub(crate) fn jieba() -> Arc<Jieba> {
+    let mut cache = JIEBA.lock().unwrap_or_else(|err| err.into_inner());
+    cache.last_used = Some(Instant::now());
+    if let Some(jieba) = &cache.jieba {
+        return jieba.clone();
+    }
+
+    let jieba = Arc::new(
+        zstd::stream::read::Decoder::with_buffer(JIEBA_DICT)
+            .and_then(|dict| {
+                Jieba::with_dict(&mut BufReader::new(dict)).map_err(std::io::Error::other)
+            })
+            .expect("embedded Jieba dictionary is valid"),
+    );
+    cache.jieba = Some(jieba.clone());
+    let _ = std::thread::Builder::new()
+        .name("jieba-unload".into())
+        .spawn(unload_when_idle);
+    jieba
+}
+
+fn unload_when_idle() {
+    loop {
+        let wait = {
+            let mut cache = JIEBA.lock().unwrap_or_else(|err| err.into_inner());
+            let idle = cache.last_used.map_or(JIEBA_IDLE_TIMEOUT, |used| used.elapsed());
+            if idle >= JIEBA_IDLE_TIMEOUT {
+                let jieba = cache.jieba.take();
+                drop(cache);
+                drop(jieba);
+                return;
+            }
+            JIEBA_IDLE_TIMEOUT - idle
+        };
+        std::thread::sleep(wait);
+    }
+}
 
 pub struct ChineseTokenizer<'x, T, I>
 where
@@ -51,9 +110,10 @@ where
                 let token = self.tokenizer.next()?;
                 if token.word.is_alphabetic_8bit() {
                     let mut token_to = token.from;
+                    let jieba = jieba();
                     match token.word.unwrap_alphabetic() {
                         Cow::Borrowed(word) => {
-                            self.tokens = JIEBA
+                            self.tokens = jieba
                                 .cut(word, false)
                                 .into_iter()
                                 .map(|cut| {
@@ -69,7 +129,7 @@ where
                                 .into_iter();
                         }
                         Cow::Owned(word) => {
-                            self.tokens = JIEBA
+                            self.tokens = jieba
                                 .cut(&word, false)
                                 .into_iter()
                                 .map(|cut| {
