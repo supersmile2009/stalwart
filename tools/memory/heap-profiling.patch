@@ -1,0 +1,75 @@
+From b778d78c38bfdb9ce691f3932a1e3658f18955dd Mon Sep 17 00:00:00 2001
+From: Alexandr Zolotukhin <supersmile2009@gmail.com>
+Date: Sun, 13 Dec 2026 14:18:22 +0200
+Subject: [PATCH] heap profiling dumper for local builds only (apply, never commit)
+
+---
+ crates/main/Cargo.toml  |  2 +-
+ crates/main/src/main.rs | 37 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/crates/main/Cargo.toml b/crates/main/Cargo.toml
+index 52d65b238..b4d05aa0e 100644
+--- a/crates/main/Cargo.toml
++++ b/crates/main/Cargo.toml
+@@ -46,7 +46,7 @@ libc = "0.2.191"
+ tikv-jemallocator = "0.7"
+ 
+ [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+-tikv-jemallocator = { version = "0.7", features = ["unprefixed_malloc_on_supported_platforms"] }
++tikv-jemallocator = { version = "0.7", features = ["unprefixed_malloc_on_supported_platforms", "profiling", "stats"] }
+ 
+ [features]
+ #default = ["sqlite", "postgres", "mysql", "rocks", "s3", "redis", "azure", "nats", "enterprise", "zenoh", "kafka"]
+diff --git a/crates/main/src/main.rs b/crates/main/src/main.rs
+index 44eb27f4c..11fb7e047 100644
+--- a/crates/main/src/main.rs
++++ b/crates/main/src/main.rs
+@@ -46,7 +46,44 @@ fn main() -> std::io::Result<ExitCode> {
+     run_server(async_main())
+ }
+ 
++unsafe extern "C" {
++    fn mallctl(
++        name: *const std::ffi::c_char,
++        oldp: *mut std::ffi::c_void,
++        oldlenp: *mut usize,
++        newp: *mut std::ffi::c_void,
++        newlen: usize,
++    ) -> std::ffi::c_int;
++    fn malloc_stats_print(
++        write_cb: *const std::ffi::c_void,
++        cbopaque: *mut std::ffi::c_void,
++        opts: *const std::ffi::c_char,
++    );
++}
++
++/// Local profiling only: on SIGUSR2 write a heap profile (prof_prefix) and allocator stats to stderr.
++fn spawn_heap_dumper() {
++    tokio::spawn(async {
++        let mut sig =
++            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2()).unwrap();
++        while sig.recv().await.is_some() {
++            unsafe {
++                let rc = mallctl(
++                    c"prof.dump".as_ptr(),
++                    std::ptr::null_mut(),
++                    std::ptr::null_mut(),
++                    std::ptr::null_mut(),
++                    0,
++                );
++                eprintln!("prof.dump rc={rc}");
++                malloc_stats_print(std::ptr::null(), std::ptr::null_mut(), c"mdablxe".as_ptr());
++            }
++        }
++    });
++}
++
+ async fn async_main() -> ExitCode {
++    spawn_heap_dumper();
+     let mut reload_signal = ReloadSignal::new();
+ 
+     // Install AWS-LC-RS as the default Rustls crypto provider
+-- 
+2.34.1
+

@@ -1,0 +1,2 @@
+id=$(docker inspect -f '{{.Id}}' $1); g=/sys/fs/cgroup/system.slice/docker-$id.scope
+awk -v sw=$(cat $g/memory.swap.current) '$1=="anon"||$1=="shmem"{s+=$2} $1=="anon_thp"{t=$2} $1=="anon"{a=$2} $1=="kernel_stack"||$1=="pagetables"||$1=="percpu"||$1=="sock"||$1=="slab_unreclaimable"{s+=$2} END{printf "%d MB (anon %d, thp %d, swapped %d)\n",(s+sw)/1048576,a/1048576,t/1048576,sw/1048576}' $g/memory.stat
