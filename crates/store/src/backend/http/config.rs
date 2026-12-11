@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{HttpStore, HttpStoreConfig, HttpStoreFormat};
+use super::{HttpEntries, HttpStore, HttpStoreConfig, HttpStoreFormat};
 use crate::{InMemoryStore, LookupStores, registry::bootstrap::Bootstrap};
-use ahash::AHashMap;
 use arc_swap::ArcSwap;
 use registry::schema::structs::{self, HttpLookupFormat};
 use std::{
@@ -70,7 +69,7 @@ impl LookupStores {
             match self.stores.entry(http_config.id.as_str().into()) {
                 Entry::Vacant(entry) => {
                     let store = HttpStore {
-                        entries: ArcSwap::from_pointee(AHashMap::new()),
+                        entries: ArcSwap::from_pointee(HttpEntries::default()),
                         expires: AtomicU64::new(0),
                         in_flight: AtomicBool::new(false),
                         config: http_config,
