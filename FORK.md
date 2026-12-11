@@ -1,0 +1,48 @@
+# Fork notes
+
+This fork of [stalwartlabs/stalwart](https://github.com/stalwartlabs/stalwart) carries a few changes that
+cut the server's memory use on small hosts. Branch `main` is an upstream release tag plus one commit per
+change and this fork-only commit (`.github/workflows/fork-image.yml` and this file). It is rewritten when
+it moves to a new upstream release, so it is not a mirror of upstream's `main`; don't use GitHub's
+"Sync fork" button on it.
+
+## Changes
+
+- HTTP lookup lists (free and disposable mail domains, phishing feeds) are packed into one sorted buffer
+  instead of a hash map with an allocation per key.
+- The ASN/geo range tables live in an unlinked temporary file read with `pread`; only a block index stays
+  on the heap.
+- The Jieba (Chinese) dictionary is loaded on first use from an embedded zstd copy and dropped after
+  10 idle minutes.
+- The zstd compression dictionaries are prepared on first use.
+
+`Cargo.lock` is left as upstream ships it; cargo adjusts it during the build.
+
+## Images and versions
+
+`ghcr.io/supersmile2009/stalwart` is built by the `Fork image` workflow with upstream's
+`Dockerfile.build`, so it is upstream's image apart from these changes (linux/amd64, glibc). It carries
+upstream's tags (`vX.Y.Z`, `vX.Y`, `vX`, `latest`) and `vX.Y.Z-fork.N` for each exact build.
+
+Every published build also gets a git tag `vX.Y.Z-fork.N` on its source, so old builds stay available
+after `main` is rewritten: `git checkout v1.2.4-fork.1`, `git log v1.2.4..v1.2.4-fork.1` for what it
+adds to upstream, `git range-diff v1.2.4..v1.2.4-fork.1 v1.2.5..v1.2.5-fork.1` to compare two builds.
+
+## How it stays up to date
+
+The workflow runs daily and on every push to `main`:
+
+1. If upstream has a newer release of the same major version, it rebases `main` onto it and pushes
+   (with the `FORK_DEPLOY_KEY` deploy key), which starts the workflow again for the build.
+2. If the current commit has no `-fork.N` tag yet, it builds and pushes the image under the next
+   `-fork.N` tag, checks that the image becomes healthy and answers SMTP, then moves the release tags
+   to it and pushes the git tag.
+
+A new major version is not picked up automatically. If the rebase hits a conflict, the run fails and
+nothing is pushed; rebase by hand and push:
+
+```sh
+git fetch upstream --tags
+git rebase --onto vX.Y.Z <current base tag> main
+git push --force-with-lease fork main
+```
