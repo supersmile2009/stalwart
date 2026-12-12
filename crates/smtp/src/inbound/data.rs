@@ -130,6 +130,9 @@ impl<T: SessionStream> Session<T> {
             return (&b"552 5.3.4 Message header too large.\r\n"[..]).into();
         }
 
+        // Behind a trusted relay, judge the original sender (fork: inbound/relay.rs)
+        self.data.relayed = self.relayed_origin(&parsed_message).await;
+
         // Authenticate message
         let mut auth_message = AuthenticatedMessage::from_parsed(
             &parsed_message,
@@ -423,25 +426,25 @@ impl<T: SessionStream> Session<T> {
         {
             auth_results = auth_results.with_dkim2_result(dkim2_output);
         }
-        if let Some(spf_ehlo) = &self.data.spf_ehlo {
+        if let Some(spf_ehlo) = self.origin_spf_ehlo() {
             auth_results = auth_results.with_spf_result(
                 spf_ehlo,
-                &SpfParameters::helo(self.data.remote_ip, &self.data.helo_domain, &self.hostname),
+                &SpfParameters::helo(self.origin_ip(), self.origin_helo(), &self.hostname),
             );
         }
-        if let Some(spf_mail_from) = &self.data.spf_mail_from {
+        if let Some(spf_mail_from) = self.origin_spf_mail_from() {
             auth_results = auth_results.with_spf_result(
                 spf_mail_from,
                 &SpfParameters::mail_from(
-                    self.data.remote_ip,
-                    &self.data.helo_domain,
+                    self.origin_ip(),
+                    self.origin_helo(),
                     &self.hostname,
                     &mail_from.address,
                 ),
             );
         }
-        if let Some(iprev) = &self.data.iprev {
-            auth_results = auth_results.with_iprev_result(iprev, self.data.remote_ip);
+        if let Some(iprev) = self.origin_iprev() {
+            auth_results = auth_results.with_iprev_result(iprev, self.origin_ip());
         }
 
         // Verify DMARC
@@ -449,7 +452,7 @@ impl<T: SessionStream> Session<T> {
         let (dmarc_result, dmarc_policy) = if dmarc.verify() {
             {
                 let synthetic_spf;
-                let spf_output = match &self.data.spf_mail_from {
+                let spf_output = match self.origin_spf_mail_from() {
                     Some(spf_output) => spf_output,
                     None => {
                         synthetic_spf = SpfOutput::new(String::new()).with_result(SpfResult::None);
@@ -471,7 +474,7 @@ impl<T: SessionStream> Session<T> {
                                 mail_from_domain: if !mail_from.domain.is_empty() {
                                     &mail_from.domain
                                 } else {
-                                    &self.data.helo_domain
+                                    self.origin_helo()
                                 },
                                 spf_output,
                             },
@@ -583,14 +586,14 @@ impl<T: SessionStream> Session<T> {
         }
 
         // Add Received-SPF header
-        if let Some(spf_output) = &self.data.spf_mail_from
+        if let Some(spf_output) = self.origin_spf_mail_from()
             && self.eval_if(&dc.add_received_spf).await.unwrap_or(true)
         {
             ReceivedSpf::new(
                 spf_output,
                 &SpfParameters::mail_from(
-                    self.data.remote_ip,
-                    &self.data.helo_domain,
+                    self.origin_ip(),
+                    self.origin_helo(),
                     &self.hostname,
                     &mail_from.address_lcase,
                 ),
@@ -854,7 +857,7 @@ impl<T: SessionStream> Session<T> {
         } else {
             MessageSource::Authenticated
         };
-        let has_verified_return_path = self.data.spf_mail_from.as_ref().is_some_and(|spf| {
+        let has_verified_return_path = self.origin_spf_mail_from().is_some_and(|spf| {
             matches!(spf.result(), SpfResult::Pass)
                 && !mail_from.address.is_empty()
                 && spf.domain().eq_ignore_ascii_case(&mail_from.domain)
