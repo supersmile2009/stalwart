@@ -109,6 +109,7 @@ pub struct SessionData {
     pub spf_ehlo: Option<SpfOutput>,
     pub spf_mail_from: Option<SpfOutput>,
     pub dnsbl_error: Option<Vec<u8>>,
+    pub relayed: Option<Box<crate::inbound::relay::RelayedOrigin>>,
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +190,7 @@ impl SessionData {
             spf_ehlo: None,
             spf_mail_from: None,
             dnsbl_error: None,
+            relayed: None,
         }
     }
 }
@@ -328,6 +330,7 @@ impl SessionData {
             spf_ehlo: None,
             spf_mail_from: None,
             dnsbl_error: None,
+            relayed: None,
         }
     }
 }

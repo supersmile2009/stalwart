@@ -15,6 +15,7 @@ pub mod hooks;
 pub mod mail;
 pub mod milter;
 pub mod rcpt;
+pub mod relay;
 pub mod session;
 pub mod spam;
 pub mod spawn;
