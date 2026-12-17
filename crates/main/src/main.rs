@@ -42,6 +42,21 @@ use tikv_jemallocator::Jemalloc;
 #[global_allocator]
 static GLOBAL: Jemalloc = Jemalloc;
 
+// jemalloc's built-in options. It reads this symbol at start-up even when the binary has file
+// capabilities (the container image's cap_net_bind_service), where it ignores MALLOC_CONF. One arena
+// and a smaller thread cache keep allocations packed together: the server has few threads that
+// allocate at the same time, and per-core arenas leave partly used pages in each.
+#[cfg(not(any(target_env = "msvc", target_os = "freebsd")))]
+#[cfg_attr(
+    all(target_os = "linux", target_env = "gnu"),
+    unsafe(export_name = "malloc_conf")
+)]
+#[cfg_attr(
+    not(all(target_os = "linux", target_env = "gnu")),
+    unsafe(export_name = "_rjem_malloc_conf")
+)]
+pub static MALLOC_CONF: &u8 = &b"narenas:1,tcache_max:1024\0"[0];
+
 fn main() -> std::io::Result<ExitCode> {
     run_server(async_main())
 }
